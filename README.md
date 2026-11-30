@@ -12,7 +12,7 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-### Backen
+### Backend
 ```bash
 cd backend
 npm install
