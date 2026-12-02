@@ -24,7 +24,7 @@ node src/server.js  # http://localhost:5000
 ## 🛠 Tech Stack
 
 ### Frontend
-| Layer | Technolog |
+| Layer | Technology |
 |-------|------------|
 | Framework | React 18 + TypeScript |
 | Routing | React Router v7 |
