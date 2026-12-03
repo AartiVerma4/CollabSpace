@@ -35,7 +35,7 @@ node src/server.js  # http://localhost:5000
 | State | React Context API |
 | Notifications | Sonner (toast) |
 | Real-time | Socket.IO Client |
-| Build Tool | Vite 6 |
+| Build Tool | Vite  |
 
 ### Backend
 | Layer | Technology |
