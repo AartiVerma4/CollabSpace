@@ -50,7 +50,7 @@ node src/server.js  # http://localhost:5000
 
 ---
 
-## 🏗 Architecture Overview
+## 🏗 Architecture Overvie
 
 ```
 CollabSpace SaaS Web App Design/
