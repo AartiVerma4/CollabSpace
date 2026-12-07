@@ -21,7 +21,7 @@ node src/server.js  # http://localhost:5000
 
 ---
 
-## 🛠 Tech Stac
+## 🛠 Tech Stack
 
 ### Frontend
 | Layer | Technology |
