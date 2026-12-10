@@ -78,7 +78,7 @@ CollabSpace SaaS Web App Design/
 
 ---
 
-## 📄 Pages & Feature
+## 📄 Pages & Features
 
 ### Authentication (5 pages)
 | Page | Route | Description |
