@@ -6,7 +6,7 @@
 
 ## 🚀 Quick Start
 
-### Frontend
+### Fronten
 ```bash
 npm install
 npm run dev        # http://localhost:5173
