@@ -1,6 +1,7 @@
 import { Server } from 'socket.io';
 import { verifyToken } from '../middlewares/auth.js';
 import { User } from '../models/User.js';
+import { demoStore } from '../config/demoStore.js';
 import { presenceService } from '../services/presenceService.js';
 import { registerDocHandlers } from './docHandler.js';
 import { registerCanvasHandlers } from './canvasHandler.js';
@@ -33,7 +34,9 @@ export const initSockets = (server) => {
         return next(new Error('Invalid or expired authentication token'));
       }
 
-      const user = await User.findById(decoded.userId).select('name email avatar');
+      const user = process.env.DEMO_MODE === 'true'
+        ? demoStore.findById(decoded.userId)
+        : await User.findById(decoded.userId).select('name email avatar');
       if (!user) {
         return next(new Error('User account not found'));
       }

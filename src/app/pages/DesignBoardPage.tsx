@@ -255,7 +255,8 @@ export function DesignBoardPage() {
             navigate(`/boards/${list[0]._id}`, { replace: true });
           } else {
             const created = await boardApi.create({ title: "SaaS App Prototype", workspaceId: workspace.id });
-            navigate(`/boards/${created._id}`, { replace: true });
+            const boardId = created.board?._id || created._id;
+            navigate(`/boards/${boardId}`, { replace: true });
           }
         } catch (err) {
           toast.error("Failed to load design board");

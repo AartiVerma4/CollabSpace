@@ -99,8 +99,9 @@ export function DocumentListPage() {
         folder: assignedFolder,
         content: "",
       });
+      const docId = newDoc.document?._id || newDoc._id;
       toast.success("Document created!");
-      navigate(`/documents/${newDoc._id}`);
+      navigate(`/documents/${docId}`);
     } catch (err: any) {
       toast.error(err.message || "Failed to create document");
     } finally {

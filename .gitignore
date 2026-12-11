@@ -80,3 +80,5 @@ backend/keys/
 keys/
 private.key
 public.key
+# Private keys
+backend/.keys/

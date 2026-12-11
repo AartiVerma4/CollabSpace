@@ -6,6 +6,9 @@ import { ActivityLog } from '../models/ActivityLog.js';
 import { Notification } from '../models/Notification.js';
 import { User } from '../models/User.js';
 import { NOTIFICATION_TYPES } from '../config/constants.js';
+import { demoStore } from '../config/demoStore.js';
+
+const isDemo = () => process.env.DEMO_MODE === 'true';
 
 // ── Helper: validate share token lifecycle ────────────────────────────────────
 function validateShareToken(doc, token) {
@@ -23,81 +26,45 @@ function validateShareToken(doc, token) {
 export const createDocument = async (req, res, next) => {
   try {
     const { workspaceId, title, folder } = req.body;
+    if (!workspaceId || !title) return res.status(400).json({ message: 'Workspace ID and Title are required' });
 
-    if (!workspaceId || !title) {
-      return res.status(400).json({ message: 'Workspace ID and Title are required' });
+    if (isDemo()) {
+      const doc = demoStore.createDocument({ workspaceId, title, folder: folder || '', authorId: req.user.userId, content: '<p>Start writing...</p>' });
+      return res.status(201).json({ message: 'Document created successfully', document: doc });
     }
 
-    const doc = new Document({
-      workspaceId,
-      title,
-      folder: folder || '',
-      authorId: req.user.userId,
-      content: { ops: [] }
-    });
-
+    const doc = new Document({ workspaceId, title, folder: folder || '', authorId: req.user.userId, content: { ops: [] } });
     await doc.save();
-
-    await new DocVersion({
-      documentId: doc._id,
-      content: doc.content,
-      authorId: req.user.userId,
-      version: 1
-    }).save();
-
-    await new ActivityLog({
-      workspaceId,
-      actorId: req.user.userId,
-      action: 'document_created',
-      target: doc.title,
-      metadata: { documentId: doc._id }
-    }).save();
-
+    await new DocVersion({ documentId: doc._id, content: doc.content, authorId: req.user.userId, version: 1 }).save();
+    await new ActivityLog({ workspaceId, actorId: req.user.userId, action: 'document_created', target: doc.title, metadata: { documentId: doc._id } }).save();
     res.status(201).json({ message: 'Document created successfully', document: doc });
-  } catch (error) {
-    next(error);
-  }
+  } catch (error) { next(error); }
 };
 
 // ── List workspace documents ──────────────────────────────────────────────────
 export const getWorkspaceDocuments = async (req, res, next) => {
   try {
     const workspaceId = req.query.workspaceId || req.params.workspaceId;
-
-    if (!workspaceId) {
-      return res.status(400).json({ message: 'Workspace ID query parameter is required' });
-    }
-
-    const documents = await Document.find({ workspaceId, isDeleted: false })
-      .sort({ lastSavedAt: -1 })
-      .populate('authorId', 'name email avatar');
-
+    if (!workspaceId) return res.status(400).json({ message: 'Workspace ID query parameter is required' });
+    if (isDemo()) return res.status(200).json(demoStore.listDocuments(workspaceId));
+    const documents = await Document.find({ workspaceId, isDeleted: false }).sort({ lastSavedAt: -1 }).populate('authorId', 'name email avatar');
     res.status(200).json(documents);
-  } catch (error) {
-    next(error);
-  }
+  } catch (error) { next(error); }
 };
 
 // ── Get document details (authenticated workspace member) ─────────────────────
 export const getDocumentDetails = async (req, res, next) => {
   try {
-    const docId = req.params.id;
-
-    const doc = await Document.findOne({ _id: docId, isDeleted: false })
-      .populate('authorId', 'name email avatar');
-
-    if (!doc) {
-      return res.status(404).json({ message: 'Document not found or is in Trash bin' });
+    if (isDemo()) {
+      const doc = demoStore.findDocumentById(req.params.id);
+      if (!doc || doc.isDeleted) return res.status(404).json({ message: 'Document not found' });
+      return res.status(200).json({ document: doc, comments: demoStore.getComments(req.params.id) });
     }
-
-    const comments = await Comment.find({ documentId: docId })
-      .populate('authorId', 'name email avatar')
-      .populate('replies.authorId', 'name email avatar');
-
+    const doc = await Document.findOne({ _id: req.params.id, isDeleted: false }).populate('authorId', 'name email avatar');
+    if (!doc) return res.status(404).json({ message: 'Document not found or is in Trash bin' });
+    const comments = await Comment.find({ documentId: req.params.id }).populate('authorId', 'name email avatar').populate('replies.authorId', 'name email avatar');
     res.status(200).json({ document: doc, comments });
-  } catch (error) {
-    next(error);
-  }
+  } catch (error) { next(error); }
 };
 
 // ── Get document details via share token (any user, logged-in or guest) ───────
@@ -107,6 +74,17 @@ export const getSharedDocumentDetails = async (req, res, next) => {
   try {
     const docId = req.params.id;
     const { token } = req.query;
+
+    if (isDemo()) {
+      const doc = demoStore.findDocumentById(docId);
+      if (!doc || doc.isDeleted) return res.status(404).json({ message: 'Document not found' });
+      const validation = validateShareToken(doc, token);
+      if (!validation.valid) return res.status(403).json({ message: validation.reason });
+      return res.status(200).json({
+        document: { ...doc, sharePermission: doc.sharePermission },
+        comments: demoStore.getComments(docId)
+      });
+    }
 
     const doc = await Document.findOne({ _id: docId, isDeleted: false })
       .populate('authorId', 'name email avatar');
@@ -145,6 +123,19 @@ export const getPublicDocumentDetails = async (req, res, next) => {
     const docId = req.params.id;
     const { token } = req.query;
 
+    if (isDemo()) {
+      const doc = demoStore.findDocumentById(docId);
+      if (!doc || doc.isDeleted) return res.status(404).json({ message: 'Document not found' });
+      const validation = validateShareToken(doc, token);
+      if (!validation.valid) return res.status(403).json({ message: validation.reason });
+      return res.status(200).json({
+        valid: true,
+        title: doc.title,
+        sharePermission: doc.sharePermission,
+        shareExpiresAt: doc.shareExpiresAt
+      });
+    }
+
     const doc = await Document.findOne({ _id: docId, isDeleted: false });
     if (!doc) {
       return res.status(404).json({ message: 'Document not found' });
@@ -169,46 +160,44 @@ export const getPublicDocumentDetails = async (req, res, next) => {
 // ── Update document metadata / content ───────────────────────────────────────
 export const updateDocumentMetadata = async (req, res, next) => {
   try {
-    const docId = req.params.id;
     const { title, folder, content } = req.body;
-
-    const doc = await Document.findOne({ _id: docId, isDeleted: false });
-    if (!doc) {
-      return res.status(404).json({ message: 'Document not found' });
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(req.params.id);
+      if (!doc || doc.isDeleted) return res.status(404).json({ message: 'Document not found' });
+      if (title) doc.title = title;
+      if (folder !== undefined) doc.folder = folder;
+      let versionCreated = false;
+      if (content !== undefined) { doc.content = content; doc.version = (doc.version || 1) + 1; versionCreated = true; }
+      doc.lastSavedAt = new Date();
+      const saved = demoStore.saveDocument(doc, versionCreated ? req.user.userId : null);
+      return res.status(200).json({ message: 'Document updated successfully', document: saved });
     }
-
+    const doc = await Document.findOne({ _id: req.params.id, isDeleted: false });
+    if (!doc) return res.status(404).json({ message: 'Document not found' });
     if (title) doc.title = title;
     if (folder !== undefined) doc.folder = folder;
-
     let versionCreated = false;
-    if (content !== undefined) {
-      doc.content = content;
-      doc.version += 1;
-      versionCreated = true;
-    }
-
+    if (content !== undefined) { doc.content = content; doc.version += 1; versionCreated = true; }
     doc.lastSavedAt = Date.now();
     await doc.save();
-
-    if (versionCreated) {
-      await new DocVersion({
-        documentId: doc._id,
-        content: doc.content,
-        authorId: req.user.userId,
-        version: doc.version
-      }).save();
-    }
-
+    if (versionCreated) await new DocVersion({ documentId: doc._id, content: doc.content, authorId: req.user.userId, version: doc.version }).save();
     res.status(200).json({ message: 'Document updated successfully', document: doc });
-  } catch (error) {
-    next(error);
-  }
+  } catch (error) { next(error); }
 };
 
 // ── Soft-delete document ──────────────────────────────────────────────────────
 export const softDeleteDocument = async (req, res, next) => {
   try {
     const docId = req.params.id;
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      doc.isDeleted = true;
+      doc.deletedAt = Date.now();
+      doc.shareIsActive = false;
+      demoStore.saveDocument(doc);
+      return res.status(200).json({ message: 'Document moved to Trash (Demo mode).' });
+    }
 
     const doc = await Document.findById(docId);
     if (!doc) {
@@ -239,6 +228,9 @@ export const softDeleteDocument = async (req, res, next) => {
 export const listVersionHistory = async (req, res, next) => {
   try {
     const docId = req.params.id;
+    if (isDemo()) {
+      return res.status(200).json(demoStore.listDocVersions(docId));
+    }
     const versions = await DocVersion.find({ documentId: docId })
       .sort({ version: -1 })
       .populate('authorId', 'name email avatar');
@@ -253,6 +245,17 @@ export const listVersionHistory = async (req, res, next) => {
 export const restoreVersion = async (req, res, next) => {
   try {
     const { id: docId, versionId } = req.params;
+    if (isDemo()) {
+      const snapshot = demoStore.findDocVersionById(docId, versionId);
+      if (!snapshot) return res.status(404).json({ message: 'Historical snapshot version not found' });
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      doc.content = snapshot.content;
+      doc.version = (doc.version || 1) + 1;
+      doc.lastSavedAt = new Date();
+      const saved = demoStore.saveDocument(doc, req.user.userId);
+      return res.status(200).json({ message: 'Document successfully restored to historic state', document: saved });
+    }
 
     const snapshot = await DocVersion.findById(versionId);
     if (!snapshot) {
@@ -298,6 +301,35 @@ export const generateShareLink = async (req, res, next) => {
   try {
     const docId = req.params.id;
     const { permission, expiresInDays } = req.body;
+
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      const shareToken = crypto.randomBytes(24).toString('hex');
+      doc.shareToken = shareToken;
+      doc.sharePermission = permission || 'Viewer';
+      doc.shareIsActive = true;
+      doc.shareCreatedAt = new Date();
+      if (expiresInDays && Number(expiresInDays) > 0) {
+        const expiry = new Date();
+        expiry.setDate(expiry.getDate() + Number(expiresInDays));
+        doc.shareExpiresAt = expiry;
+      } else {
+        doc.shareExpiresAt = null;
+      }
+      demoStore.saveDocument(doc);
+      const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+      const shareLink = `${clientUrl}/share/doc/${docId}?token=${shareToken}`;
+      return res.status(200).json({
+        message: 'Shareable link generated successfully',
+        shareLink,
+        token: shareToken,
+        permission: doc.sharePermission,
+        shareIsActive: true,
+        shareExpiresAt: doc.shareExpiresAt,
+        shareCreatedAt: doc.shareCreatedAt
+      });
+    }
 
     const doc = await Document.findById(docId);
     if (!doc) {
@@ -345,6 +377,13 @@ export const generateShareLink = async (req, res, next) => {
 export const revokeShareLink = async (req, res, next) => {
   try {
     const docId = req.params.id;
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      doc.shareIsActive = false;
+      demoStore.saveDocument(doc);
+      return res.status(200).json({ message: 'Share link revoked.' });
+    }
 
     const doc = await Document.findById(docId);
     if (!doc) {
@@ -364,6 +403,19 @@ export const revokeShareLink = async (req, res, next) => {
 export const getShareLinkStatus = async (req, res, next) => {
   try {
     const docId = req.params.id;
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      const isExpired = doc.shareExpiresAt && new Date() > new Date(doc.shareExpiresAt);
+      return res.status(200).json({
+        hasShareLink: !!doc.shareToken,
+        shareIsActive: doc.shareIsActive && !isExpired,
+        sharePermission: doc.sharePermission,
+        shareExpiresAt: doc.shareExpiresAt,
+        shareCreatedAt: doc.shareCreatedAt,
+        isExpired: !!isExpired
+      });
+    }
 
     const doc = await Document.findById(docId).select('shareToken shareIsActive sharePermission shareExpiresAt shareCreatedAt');
     if (!doc) {
@@ -396,6 +448,17 @@ export const addComment = async (req, res, next) => {
     // text is the only required field
     if (!text || !text.trim()) {
       return res.status(400).json({ message: 'Comment text is required' });
+    }
+
+    if (isDemo()) {
+      const doc = demoStore.findRawDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      const comment = demoStore.addComment(docId, {
+        authorId: req.user?.userId || null,
+        text: text.trim(),
+        anchorRange: anchorRange || null,
+      });
+      return res.status(201).json({ message: 'Comment posted successfully', comment });
     }
 
     const doc = await Document.findById(docId);
@@ -453,8 +516,28 @@ export const addComment = async (req, res, next) => {
 // If 'replyText' OR 'text' is set AND comment is not being edited → add threaded reply.
 export const resolveOrEditComment = async (req, res, next) => {
   try {
-    const { cid: commentId } = req.params;
+    const { id: docId, cid: commentId } = req.params;
     const { resolved, text, replyText } = req.body;
+
+    if (isDemo()) {
+      const comment = demoStore.findCommentById(docId, commentId);
+      if (!comment) return res.status(404).json({ message: 'Comment not found' });
+      if (resolved !== undefined) comment.resolved = resolved;
+      const actualReplyText = replyText || text;
+      const isAuthorEditing = req.user?.userId && comment.authorId === req.user.userId && resolved === undefined;
+      if (isAuthorEditing && text && !replyText) {
+        comment.text = text;
+      } else if (actualReplyText && resolved === undefined) {
+        comment.replies.push({
+          _id: crypto.randomBytes(8).toString('hex'),
+          authorId: req.user?.userId || null,
+          authorName: req.user?.name || 'Guest',
+          text: actualReplyText,
+          createdAt: new Date(),
+        });
+      }
+      return res.status(200).json({ message: 'Comment thread updated successfully', comment });
+    }
 
     const comment = await Comment.findById(commentId);
     if (!comment) {

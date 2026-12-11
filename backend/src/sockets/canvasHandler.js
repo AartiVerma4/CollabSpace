@@ -1,4 +1,5 @@
 import { Board } from '../models/Board.js';
+import { demoStore } from '../config/demoStore.js';
 import { presenceService } from '../services/presenceService.js';
 
 export const registerCanvasHandlers = (io, socket) => {
@@ -39,7 +40,8 @@ export const registerCanvasHandlers = (io, socket) => {
 
       // Save canvas state modification in database
       if (object && object.id) {
-        const board = await Board.findById(boardId);
+        const isDemo = process.env.DEMO_MODE === 'true';
+        const board = isDemo ? demoStore.findBoardById(boardId) : await Board.findById(boardId);
         if (board) {
           const index = board.objects.findIndex(obj => obj.id === object.id);
           if (index !== -1) {
@@ -51,9 +53,13 @@ export const registerCanvasHandlers = (io, socket) => {
           } else if (!object.isDeleted) {
             board.objects.push(object);
           }
-          board.markModified('objects');
-          board.version += 1;
-          await board.save();
+          board.version = (board.version || 1) + 1;
+          if (isDemo) {
+            demoStore.saveBoard(board);
+          } else {
+            board.markModified('objects');
+            await board.save();
+          }
         }
       }
     } catch (error) {

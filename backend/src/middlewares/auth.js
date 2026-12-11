@@ -4,6 +4,9 @@ import { Workspace } from '../models/Workspace.js';
 import { Document } from '../models/Document.js';
 import { Board } from '../models/Board.js';
 import { ROLES } from '../config/constants.js';
+import { demoStore } from '../config/demoStore.js';
+
+const isDemo = () => process.env.DEMO_MODE === 'true';
 
 // Access Token TTL: 15 minutes, Refresh Token TTL: 7 days
 const ACCESS_EXPIRY = process.env.JWT_ACCESS_EXPIRY || '15m';
@@ -80,39 +83,25 @@ export const optionalAuthenticateJWT = (req, res, next) => {
 };
 
 // ── Share-token validator middleware ──────────────────────────────────────────
-// Validates the ?token= query param against the document's shareToken.
-// Sets req.shareAccess = { permission, docId } on success.
-// Calls next() so downstream middleware can combine this with user-level checks.
 export const authenticateShareToken = async (req, res, next) => {
   try {
     const docId = req.params.id;
+    if (!docId) return res.status(400).json({ message: 'Document ID is required' });
 
-    if (!docId) {
-      return res.status(400).json({ message: 'Document ID is required' });
+    // Demo mode: use in-memory store
+    if (isDemo()) {
+      const doc = demoStore.findDocumentById(docId);
+      if (!doc) return res.status(404).json({ message: 'Document not found' });
+      if (!doc.shareIsActive) return res.status(403).json({ message: 'Share link not active' });
+      req.shareAccess = { docId: doc._id, permission: doc.sharePermission, doc };
+      return next();
     }
 
     const doc = await Document.findOne({ _id: docId, isDeleted: false });
-    if (!doc) {
-      return res.status(404).json({ message: 'Document not found' });
-    }
-
-    // Check share is still active (not revoked)
-    if (!doc.shareIsActive) {
-      return res.status(403).json({ message: 'This share link has been revoked or is not active' });
-    }
-
-    // Check expiry
-    if (doc.shareExpiresAt && new Date() > new Date(doc.shareExpiresAt)) {
-      return res.status(403).json({ message: 'This share link has expired' });
-    }
-
-    // Attach share context to request for downstream use
-    req.shareAccess = {
-      docId: doc._id.toString(),
-      permission: doc.sharePermission, // 'Viewer' | 'Commenter' | 'Editor'
-      doc
-    };
-
+    if (!doc) return res.status(404).json({ message: 'Document not found' });
+    if (!doc.shareIsActive) return res.status(403).json({ message: 'This share link has been revoked or is not active' });
+    if (doc.shareExpiresAt && new Date() > new Date(doc.shareExpiresAt)) return res.status(403).json({ message: 'This share link has expired' });
+    req.shareAccess = { docId: doc._id.toString(), permission: doc.sharePermission, doc };
     next();
   } catch (error) {
     console.error('Share token middleware error:', error);
@@ -126,6 +115,13 @@ export const authenticateShareToken = async (req, res, next) => {
 export const requireWorkspaceRole = (allowedRoles) => {
   return async (req, res, next) => {
     try {
+      // ── DEMO MODE: skip DB lookups, grant Owner access to authenticated user ──
+      if (isDemo()) {
+        if (!req.user) return res.status(401).json({ message: 'Authentication required' });
+        req.userWorkspaceRole = ROLES.OWNER;
+        return next();
+      }
+
       let workspaceId = req.params.workspaceId || req.body.workspaceId || req.query.workspaceId;
       const reqToken = req.query.token || req.body.token;
 

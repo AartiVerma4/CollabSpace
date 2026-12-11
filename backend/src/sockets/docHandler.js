@@ -1,5 +1,6 @@
 import { Document } from '../models/Document.js';
 import { DocVersion } from '../models/DocVersion.js';
+import { demoStore } from '../config/demoStore.js';
 import { presenceService } from '../services/presenceService.js';
 
 export const registerDocHandlers = (io, socket) => {
@@ -40,22 +41,22 @@ export const registerDocHandlers = (io, socket) => {
 
       // Asynchronous background autosave to prevent blocking
       // Fetch document, update content and lastSavedAt
-      const doc = await Document.findById(documentId);
+      const isDemo = process.env.DEMO_MODE === 'true';
+      const doc = isDemo ? demoStore.findDocumentById(documentId) : await Document.findById(documentId);
       if (doc) {
-        // Here, Quill Delta operations op represents changes. 
-        // For simplicity, if the client sends the full content, we update it;
-        // if they send incremental delta ops, we append or apply it. 
-        // To be extremely robust and compatible:
         if (op && op.fullContent) {
           doc.content = op.fullContent;
         } else if (op) {
-          // Fallback - if it's a list of delta operations, merge or store delta object
           doc.content = op;
         }
-        
+
         doc.version = revision;
         doc.lastSavedAt = Date.now();
-        await doc.save();
+        if (isDemo) {
+          demoStore.saveDocument(doc);
+        } else {
+          await doc.save();
+        }
       }
     } catch (error) {
       console.error('doc:operation handler error:', error);

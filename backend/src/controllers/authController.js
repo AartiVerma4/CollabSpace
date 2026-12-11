@@ -2,6 +2,34 @@ import { User } from '../models/User.js';
 import { generateAccessToken, generateRefreshToken, verifyToken } from '../middlewares/auth.js';
 import { emailService } from '../services/emailService.js';
 import crypto from 'crypto';
+import { demoStore } from '../config/demoStore.js';
+
+// Helper: resolve user via MongoDB or in-memory demoStore
+const isDemoMode = () => process.env.DEMO_MODE === 'true';
+
+const dbFindByEmail = async (email) =>
+  isDemoMode() ? demoStore.findByEmail(email) : User.findOne({ email });
+
+const dbFindById = async (id) =>
+  isDemoMode() ? demoStore.findById(id) : User.findById(id);
+
+const dbCreateUser = async (fields) => {
+  if (isDemoMode()) return demoStore.createUser(fields);
+  const user = new User({
+    name: fields.name,
+    email: fields.email,
+    passwordHash: fields.password || undefined,
+    googleId: fields.googleId || undefined,
+    avatar: fields.avatar || '',
+  });
+  await user.save();
+  return user;
+};
+
+const dbComparePassword = async (user, plain) =>
+  isDemoMode()
+    ? demoStore.comparePassword(user, plain)
+    : user.comparePassword(plain);
 
 // Temporary store for forgot password reset tokens (for demo/simplicity, you could also add these fields to User model)
 // key: token -> value: { userId, expiresAt }
@@ -25,34 +53,31 @@ export const register = async (req, res, next) => {
       return res.status(400).json({ message: 'All fields are required' });
     }
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await dbFindByEmail(email);
     if (existingUser) {
       return res.status(400).json({ message: 'User with this email already exists' });
     }
 
-    const user = new User({ name, email, passwordHash: password });
-    await user.save();
+    const user = await dbCreateUser({ name, email, password });
 
     const accessToken = generateAccessToken(user);
     const refreshToken = generateRefreshToken(user);
 
-    // Mock verification link
-    const verificationToken = crypto.randomBytes(32).toString('hex');
-    const verificationLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/verify-email?token=${verificationToken}`;
-    await emailService.sendVerificationEmail(user.email, user.name, verificationLink);
+    // Mock verification link (skip in demo mode)
+    if (!isDemoMode()) {
+      const verificationToken = crypto.randomBytes(32).toString('hex');
+      const verificationLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/verify-email?token=${verificationToken}`;
+      await emailService.sendVerificationEmail(user.email, user.name, verificationLink);
+    }
 
-    // Set refresh token in httpOnly cookie
     res.cookie('refreshToken', refreshToken, cookieOptions());
 
     res.status(201).json({
-      message: 'Registration successful. Verification email sent.',
+      message: isDemoMode()
+        ? 'Registration successful (Demo mode — data is in-memory only).'
+        : 'Registration successful. Verification email sent.',
       accessToken,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar
-      }
+      user: { id: user._id, name: user.name, email: user.email, avatar: user.avatar }
     });
   } catch (error) {
     next(error);
@@ -67,12 +92,12 @@ export const login = async (req, res, next) => {
       return res.status(400).json({ message: 'Email and password are required' });
     }
 
-    const user = await User.findOne({ email });
+    const user = await dbFindByEmail(email);
     if (!user) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    const isMatch = await user.comparePassword(password);
+    const isMatch = await dbComparePassword(user, password);
     if (!isMatch) {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
@@ -82,18 +107,12 @@ export const login = async (req, res, next) => {
 
     res.cookie('refreshToken', refreshToken, cookieOptions());
 
-    // Log login audit details
-    console.log(`User logged in: ${user.email} from IP: ${req.ip} at ${new Date().toISOString()}`);
+    console.log(`User logged in: ${user.email} from IP: ${req.ip} at ${new Date().toISOString()}${isDemoMode() ? ' [DEMO]' : ''}`);
 
     res.status(200).json({
       message: 'Login successful',
       accessToken,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar
-      }
+      user: { id: user._id, name: user.name, email: user.email, avatar: user.avatar }
     });
   } catch (error) {
     next(error);
@@ -108,24 +127,15 @@ export const googleOAuth = async (req, res, next) => {
       return res.status(400).json({ message: 'Google authentication details are incomplete' });
     }
 
-    let user = await User.findOne({ email });
+    let user = await dbFindByEmail(email);
 
     if (user) {
-      // Link Google account if not linked
       if (!user.googleId) {
-        user.googleId = googleId;
-        if (avatar && !user.avatar) user.avatar = avatar;
-        await user.save();
+        if (isDemoMode()) demoStore.update(user, { googleId, avatar: avatar || user.avatar });
+        else { user.googleId = googleId; if (avatar && !user.avatar) user.avatar = avatar; await user.save(); }
       }
     } else {
-      // Auto-register
-      user = new User({
-        name,
-        email,
-        googleId,
-        avatar: avatar || ''
-      });
-      await user.save();
+      user = await dbCreateUser({ name, email, googleId, avatar: avatar || '' });
     }
 
     const accessToken = generateAccessToken(user);
@@ -136,12 +146,7 @@ export const googleOAuth = async (req, res, next) => {
     res.status(200).json({
       message: 'Google login successful',
       accessToken,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar
-      }
+      user: { id: user._id, name: user.name, email: user.email, avatar: user.avatar }
     });
   } catch (error) {
     next(error);
@@ -271,16 +276,14 @@ export const refresh = async (req, res, next) => {
       return res.status(403).json({ message: 'Invalid or expired refresh token' });
     }
 
-    const user = await User.findById(decoded.userId);
+    const user = await dbFindById(decoded.userId);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
     const accessToken = generateAccessToken(user);
 
-    res.status(200).json({
-      accessToken
-    });
+    res.status(200).json({ accessToken });
   } catch (error) {
     next(error);
   }
@@ -307,9 +310,8 @@ export const forgotPassword = async (req, res, next) => {
       return res.status(400).json({ message: 'Email is required' });
     }
 
-    const user = await User.findOne({ email });
+    const user = await dbFindByEmail(email);
     if (!user) {
-      // For security reasons, don't disclose if email exists. Still return success.
       return res.status(200).json({ message: 'If the email exists, a reset link has been sent.' });
     }
 
@@ -319,7 +321,12 @@ export const forgotPassword = async (req, res, next) => {
     resetTokens.set(token, { userId: user._id, expiresAt });
 
     const resetLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${token}`;
-    await emailService.sendPasswordResetEmail(user.email, user.name, resetLink);
+
+    if (!isDemoMode()) {
+      await emailService.sendPasswordResetEmail(user.email, user.name, resetLink);
+    } else {
+      console.log(`[DEMO] Password reset link (not emailed): ${resetLink}`);
+    }
 
     res.status(200).json({ message: 'Password reset email sent successfully' });
   } catch (error) {
@@ -340,16 +347,19 @@ export const resetPassword = async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid or expired password reset token' });
     }
 
-    const user = await User.findById(tokenData.userId);
+    const user = await dbFindById(tokenData.userId);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    // Hash password automatically triggers in pre-save hook
-    user.passwordHash = newPassword;
-    await user.save();
+    if (isDemoMode()) {
+      const bcrypt = await import('bcryptjs');
+      demoStore.update(user, { passwordHash: await bcrypt.default.hash(newPassword, 12) });
+    } else {
+      user.passwordHash = newPassword;
+      await user.save();
+    }
 
-    // Invalidate reset token
     resetTokens.delete(token);
 
     res.status(200).json({ message: 'Password has been reset successfully. Please login with your new credentials.' });
@@ -372,17 +382,14 @@ export const guestLogin = async (req, res, next) => {
       email = `guest_${randStr}@collabspace-guest.com`;
     }
 
-    // Try finding if user already exists
-    let user = await User.findOne({ email });
+    let user = await dbFindByEmail(email);
 
     if (!user) {
-      // Auto-register new guest user with a dummy googleId
-      user = new User({
+      user = await dbCreateUser({
         name,
         email,
-        googleId: `guest_${crypto.randomBytes(8).toString('hex')}`
+        googleId: `guest_${crypto.randomBytes(8).toString('hex')}`,
       });
-      await user.save();
     }
 
     const accessToken = generateAccessToken(user);
@@ -393,12 +400,7 @@ export const guestLogin = async (req, res, next) => {
     res.status(200).json({
       message: 'Guest login successful',
       accessToken,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        avatar: user.avatar
-      }
+      user: { id: user._id, name: user.name, email: user.email, avatar: user.avatar }
     });
   } catch (error) {
     next(error);
