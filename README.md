@@ -1,6 +1,6 @@
 # CollabSpace — Real-time SaaS Collaboration Platform
 
-> A production-ready, full-stack SaaS web application inspired by Notion, Slack, Figma, and Google Docs.
+> A production-ready, full-stack SaaS web application inspired by Notion, Slack, Figma, and Google Docs
 
 ---
 
