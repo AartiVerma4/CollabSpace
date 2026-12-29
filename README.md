@@ -4,7 +4,7 @@
 
 ---
 
-## 🚀 Quick Star
+## 🚀 Quick Start
 
 ### Frontend
 ```bash
